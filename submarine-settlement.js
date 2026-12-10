@@ -78,7 +78,7 @@ function refreshPoints(){
 }
 function clearForm(){
  chosen=new Set();
- for(const id of ['settle-route','settle-gain','settle-fuel','settle-repair','settle-note'])$(id).value='';
+ for(const id of ['settle-route','settle-gain','settle-base','settle-bonus','settle-fuel','settle-repair','settle-note'])$(id).value='';
  $('settle-date').value=today();
  refreshShip();refreshPoints();
  resetButton();
@@ -103,6 +103,7 @@ function commit(){
   if(rank<1)throw new Error('Rank 不得低於 1。');
   const exp=num('settle-exp','返航後本 Rank EXP',true);
   const gained=num('settle-gain','本趟獲得 EXP');
+  const baseExp=num('settle-base','基礎經驗值'),bonusExp=num('settle-bonus','額外經驗值');
   const fuel=num('settle-fuel','本趟消耗燃料')??0;
   const repair=num('settle-repair','本趟消耗修理材料')??0;
   if(rank<Number(ship.rank)|| (rank===Number(ship.rank)&&exp<Number(ship.exp||0)))
@@ -115,7 +116,7 @@ function commit(){
   if(chosen.size&&!sectors)throw new Error('航點清單尚未載入，請改到海圖手動更新。');
   s.logs.push({
    kind:'settlement',date,ship:shipNo,route:$('settle-route').value.trim(),
-   exp:gained??0,fuel,repair,note:$('settle-note').value.trim(),
+   exp:gained??0,baseExp:baseExp??undefined,bonusExp:bonusExp??undefined,fuel,repair,note:$('settle-note').value.trim(),
    rankBefore:Number(ship.rank)||1,expBefore:Number(ship.exp)||0,
    rankAfter:rank,expAfter:exp,openedSectors:newlyOpened,loot,
    // 實際航行秒數與配置，供航線實測效率統計；手動標記的航程沒有這兩項。
@@ -149,7 +150,7 @@ function init(){
  $('settle-save').onclick=commit;
  $('settle-reset').onclick=async()=>{
   // Typed route, EXP, loot or notes are lost on reset, so ask before throwing them away.
-  const typed=['settle-route','settle-gain','settle-fuel','settle-repair','settle-note'].some(id=>$(id).value.trim())||chosen.size||$('voyage-loot-rows')?.children.length;
+  const typed=['settle-route','settle-base','settle-bonus','settle-fuel','settle-repair','settle-note'].some(id=>$(id).value.trim())||chosen.size||$('voyage-loot-rows')?.children.length;
   if(!justSaved&&typed&&window.SubDialog&&!await window.SubDialog.confirm({title:'清空這次結算',message:'清空後，已填的航線、EXP、掉落物與備註都會移除。',ok:'清空結算',danger:true}))return;
   justSaved=false;clearForm();window.dispatchEvent(new Event('submarine-settlement-reset'));status('');
  };

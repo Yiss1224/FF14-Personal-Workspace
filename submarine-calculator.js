@@ -327,9 +327,11 @@ function measuredTable(logs){
   table=new Map();
   logs.forEach((x,index)=>{
    const key=String(x.route||'').trim().replace(/\s+/g,' ');
-   if(!(Number(x.exp)>0))return;
+   // 有分開記的紀錄只拿基礎經驗值核對；額外經驗值不在航線資料裡，算進去會被誤判成填錯。
+   const exp=Number.isFinite(Number(x.baseExp))&&x.baseExp!==null&&x.baseExp!==''?Number(x.baseExp):Number(x.exp);
+   if(!(exp>0))return;
    if(!table.has(key))table.set(key,[]);
-   table.get(key).push({index,exp:Number(x.exp)});
+   table.get(key).push({index,exp});
   });
   measuredTables.set(logs,table);
  }

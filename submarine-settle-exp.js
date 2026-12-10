@@ -1,13 +1,13 @@
 /* Return settlement EXP helper.
-   Shows the chosen ship's current Rank/EXP, gives one EXP field per route point (the in-game
-   voyage report lists EXP per sector), sums them into 本趟合計 EXP, and works out the Rank/EXP
-   after return, carrying over level-ups. Every filled value stays editable. */
+   Shows the chosen ship's current Rank/EXP, takes 基礎經驗值 + 額外經驗值 the way the in-game
+   voyage report shows them, sums them into the hidden 本趟合計 EXP, and works out the Rank/EXP
+   after return, carrying over level-ups. Rank/EXP after return stay editable. */
 (function(){
 'use strict';
 const KEY='ff14_submarine_planner_v1';
 const $=id=>document.getElementById(id);
 const fmt=n=>Number(n||0).toLocaleString();
-let rankXp=null,maxRank=145,baseXp={},lastAuto=null,projected=null;
+let rankXp=null,maxRank=145,baseXp={},projected=null;
 function ship(){
  try{
   const raw=JSON.parse(FF14Data.readRaw(KEY)||'null')||{};
@@ -25,37 +25,21 @@ function after(rank,exp,gain){
  while(rankXp?.[r]&&r<maxRank&&e>=rankXp[r]){e-=rankXp[r];r++}
  return {rank:r,exp:e};
 }
-function routePoints(){
+function routeEstimate(){
  const raw=$('settle-route').value,map=$('loot-map').value;
- if(!raw)return [];
- return raw.slice(raw.indexOf(' ')+1).split(' → ').filter(Boolean).map(letter=>({letter,xp:baseXp[map]?.[letter]}));
+ if(!raw)return null;
+ const xs=raw.slice(raw.indexOf(' ')+1).split(' → ').filter(Boolean).map(letter=>baseXp[map]?.[letter]);
+ return xs.length&&xs.every(Number.isFinite)?xs.reduce((a,b)=>a+b,0):null;
 }
-function renderPoints(){
- const host=$('settle-exp-points'),points=routePoints();
- const prev=[...host.querySelectorAll('input[data-point]')].map(i=>[i.dataset.point,i.value]);
- const key=points.map(p=>p.letter).join(',');
- if(host.dataset.route===key)return;
- host.dataset.route=key;
- if(!points.length){host.hidden=true;host.innerHTML='';sumPoints();return}
- host.hidden=false;
- host.innerHTML='<h3>各航點 EXP</h3><p class="hint">照遊戲內航行報告逐點填入，會自動加總並推算返航後 Rank。</p><div class="settle-exp-grid">'
-  +points.map((p,i)=>'<label>'+(i+1)+'. '+p.letter+' 點<input type="number" min="0" step="1" inputmode="numeric" data-point="'+i+':'+p.letter+'"'
-   +(Number.isFinite(p.xp)?' placeholder="基礎 '+fmt(p.xp)+'"':'')+'></label>').join('')
-  +'</div><p class="settle-exp-total" id="settle-exp-total" aria-live="polite"></p>';
- for(const [k,v] of prev){const el=host.querySelector('input[data-point="'+k+'"]');if(el)el.value=v}
- host.querySelectorAll('input[data-point]').forEach(el=>el.addEventListener('input',sumPoints));
- sumPoints();
-}
+const val=id=>{const v=$(id).value.trim();return v===''?null:Math.max(0,Math.floor(Number(v)||0))};
 function sumPoints(){
- const inputs=[...$('settle-exp-points').querySelectorAll('input[data-point]')];
- const filled=inputs.filter(i=>i.value.trim()!=='');
- const total=filled.reduce((a,i)=>a+Math.max(0,Math.floor(Number(i.value)||0)),0);
- const out=$('settle-exp-total');
- if(out)out.textContent=filled.length?'合計 '+fmt(total)+' EXP（已填 '+filled.length+' / '+inputs.length+' 點）':'';
- if(filled.length||$('settle-gain').value===String(lastAuto)){
-  $('settle-gain').value=filled.length?String(total):'';
-  lastAuto=filled.length?total:null;
- }
+ const est=routeEstimate(),base=val('settle-base'),bonus=val('settle-bonus');
+ $('settle-base').placeholder=est?'航線預估 '+fmt(est):'照航行報告填';
+ // 和航線資料差超過 5% 多半是打錯，當場提醒（排名那邊也用同一個門檻）。
+ $('settle-base-info').textContent=est&&base!==null&&Math.abs(base/est-1)>0.05?'和航線預估 '+fmt(est)+' 差很多，請再確認一次。':'';
+ const filled=base!==null||bonus!==null,total=(base||0)+(bonus||0);
+ $('settle-exp-total').textContent=filled?'合計 '+fmt(total)+' EXP':'';
+ $('settle-gain').value=filled?String(total):'';
  project();
 }
 function project(){
@@ -75,16 +59,17 @@ function project(){
  note.textContent='返航後 '+progressText(next.rank,next.exp)+(ups?'，升 '+ups+' 級':'')+'。若與遊戲不同可直接修改。';
 }
 function reset(){
- const host=$('settle-exp-points');delete host.dataset.route;lastAuto=null;projected=null;
- queueMicrotask(()=>{renderPoints();project()});
+ projected=null;
+ queueMicrotask(sumPoints);
 }
 function init(){
  const later=fn=>()=>queueMicrotask(fn);
- $('loot-route-input').addEventListener('input',later(renderPoints));
- $('loot-route-input').addEventListener('change',later(renderPoints));
- $('loot-map').addEventListener('change',later(renderPoints));
- $('settle-gain').addEventListener('input',()=>{lastAuto=null;project()});
- $('settle-ship').addEventListener('change',later(()=>{lastAuto=null;sumPoints()}));
+ $('loot-route-input').addEventListener('input',later(sumPoints));
+ $('loot-route-input').addEventListener('change',later(sumPoints));
+ $('loot-map').addEventListener('change',later(sumPoints));
+ $('settle-base').addEventListener('input',sumPoints);
+ $('settle-bonus').addEventListener('input',sumPoints);
+ $('settle-ship').addEventListener('change',later(sumPoints));
  for(const name of ['submarine-settlement-saved','submarine-settlement-reset','submarine-data-imported'])window.addEventListener(name,reset);
  // Other changes (another tab, the fleet dialog) only refresh the shown progress; typed EXP stays.
  window.addEventListener('submarine-state-updated',later(()=>$('settle-ship-progress').textContent='目前 '+progressText(ship().rank,ship().exp)));
@@ -94,7 +79,7 @@ function init(){
   rankXp={};for(const r of data.ranks||[])rankXp[r.rank]=Number(r.xp)||0;
   maxRank=Math.max(1,...(data.ranks||[]).map(r=>Number(r.rank)||1));
   for(const p of data.sectors||[])(baseXp[String(p.map)]??={})[String(p.letter).toUpperCase()]=Number(p.xp);
-  delete $('settle-exp-points').dataset.route;renderPoints();project();
+  sumPoints();
  }).catch(()=>{});
 }
 init();

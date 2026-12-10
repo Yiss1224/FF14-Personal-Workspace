@@ -1,5 +1,5 @@
 // 返航結算 EXP check for submarine.html (Playwright + Chromium).
-// Each route point gets its own EXP field; the sum fills 本趟合計 EXP and the Rank/EXP after return.
+// 基礎經驗值 + 額外經驗值 fill 本趟合計 EXP and the Rank/EXP after return.
 // Run: node tests/submarine-settle-exp-playwright.cjs
 'use strict';
 const http=require('http');
@@ -49,35 +49,35 @@ const seed={fuel:1600,repair:300,
 
     assert.match(await page.textContent('#settle-ship-progress'),/Rank 1 · 5,000 \/ 6,180 EXP（還差 1,180）/);
     await page.fill('#loot-route-input','AB');
-    await page.waitForFunction(()=>document.querySelectorAll('#settle-exp-points input').length===2);
-    const fields=page.locator('#settle-exp-points input');
-    await fields.nth(0).fill('4000');await fields.nth(1).fill('3000');
+    await page.waitForFunction(()=>/航線預估/.test(document.getElementById('settle-base').placeholder));
+    await page.fill('#settle-base','4000');await page.fill('#settle-bonus','3000');
     // 5,000 + 7,000 passes Rank 1's 6,180, so the ship lands on Rank 2 with 5,820 carried over.
     assert.deepStrictEqual(await form(),{gain:'7000',rank:'2',exp:'5820'});
+    assert.match(await page.textContent('#settle-exp-total'),/合計 7,000 EXP/);
     assert.match(await page.textContent('#settle-after'),/升 1 級/);
-    console.log('PASS 各航點 EXP 加總並推算升級');
+    console.log('PASS 基礎＋額外經驗值加總並推算升級');
 
-    await fields.nth(0).fill('');await fields.nth(1).fill('');
+    await page.fill('#settle-base','');await page.fill('#settle-bonus','');
     assert.deepStrictEqual(await form(),{gain:'',rank:'1',exp:'5000'});
-    console.log('PASS 清空航點 EXP 時還原目前進度');
+    console.log('PASS 清空經驗值時還原目前進度');
 
-    await page.fill('#settle-gain','100');
+    await page.fill('#settle-base','100');
     assert.deepStrictEqual(await form(),{gain:'100',rank:'1',exp:'5100'});
-    console.log('PASS 直接輸入合計 EXP 也會推算');
+    assert.match(await page.textContent('#settle-base-info'),/差很多/);
+    console.log('PASS 只填基礎也會推算，和航線預估差太多會提醒');
 
     await page.selectOption('#settle-ship','2');
     await page.fill('#loot-route-input','AB');
-    await page.waitForFunction(()=>document.querySelectorAll('#settle-exp-points input').length===2);
-    await fields.nth(0).fill('800000');
+    await page.fill('#settle-base','700000');await page.fill('#settle-bonus','100000');
     await page.click('#settle-save');
     await page.waitForFunction(()=>/已結算/.test(document.getElementById('settle-status').textContent));
     const saved=await page.evaluate(key=>JSON.parse(localStorage.getItem(key)),KEY);
     assert.strictEqual(saved.ships[1].rank,62);
     assert.strictEqual(saved.ships[1].exp,74219);
-    assert.strictEqual(saved.logs.at(-1).exp,800000);
-    assert.strictEqual(await page.locator('#settle-exp-points').isHidden(),true);
+    assert.deepStrictEqual([saved.logs.at(-1).exp,saved.logs.at(-1).baseExp,saved.logs.at(-1).bonusExp],[800000,700000,100000]);
+    assert.deepStrictEqual(await page.evaluate(()=>[document.getElementById('settle-base').value,document.getElementById('settle-bonus').value]),['','']);
     assert.match(await page.textContent('#settle-ship-progress'),/Rank 62 · 74,219/);
-    console.log('PASS 結算後存入新 Rank／EXP 並清空航點欄位');
+    console.log('PASS 結算後分開存基礎／額外，存入新 Rank／EXP 並清空欄位');
 
     assert.deepStrictEqual(errors,[]);
     console.log('submarine settle exp: ok');
