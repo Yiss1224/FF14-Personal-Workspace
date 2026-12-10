@@ -158,8 +158,16 @@
           <div class="settle-route-summary" id="loot-points" aria-live="polite"></div>
           <input id="settle-route" type="hidden" value="">
         </div>
-        <div class="settle-exp-points" id="settle-exp-points" hidden></div>
-        <label>本趟合計 EXP <input id="settle-gain" type="number" min="0" step="1" placeholder="填各航點後自動加總，也可直接輸入"></label>
+        <div class="settle-exp-points" id="settle-exp-points">
+          <h3>本趟 EXP</h3>
+          <p class="hint">照遊戲內航行報告填「基礎經驗值」和「額外經驗值」，會自動加總並推算返航後 Rank。</p>
+          <div class="settle-exp-grid">
+            <label>基礎經驗值 <input id="settle-base" type="number" min="0" step="1" inputmode="numeric"><small id="settle-base-info" class="hint" aria-live="polite"></small></label>
+            <label>額外經驗值 <input id="settle-bonus" type="number" min="0" step="1" inputmode="numeric" placeholder="沒有就留空"></label>
+          </div>
+          <p class="settle-exp-total" id="settle-exp-total" aria-live="polite"></p>
+          <input id="settle-gain" type="hidden" value="">
+        </div>
         <label>返航後 Rank <input id="settle-rank" type="number" min="1" max="145" step="1" required></label>
         <label>返航後本 Rank EXP <input id="settle-exp" type="number" min="0" step="1" required></label>
         <p id="settle-after" class="hint settle-after" aria-live="polite"></p>
