@@ -50,6 +50,10 @@ const seed={fuel:1600,repair:300,
     assert.match(await page.textContent('#settle-ship-progress'),/Rank 1 · 5,000 \/ 6,180 EXP（還差 1,180）/);
     await page.fill('#loot-route-input','AB');
     await page.waitForFunction(()=>/航線預估/.test(document.getElementById('settle-base').placeholder));
+    const est=await page.inputValue('#settle-base');
+    assert.ok(Number(est)>0,'基礎經驗值應預填航線預估');
+    assert.strictEqual(await page.inputValue('#settle-gain'),est);
+    console.log('PASS 選好航線後預填基礎經驗值');
     await page.fill('#settle-base','4000');await page.fill('#settle-bonus','3000');
     // 5,000 + 7,000 passes Rank 1's 6,180, so the ship lands on Rank 2 with 5,820 carried over.
     assert.deepStrictEqual(await form(),{gain:'7000',rank:'2',exp:'5820'});
@@ -61,6 +65,12 @@ const seed={fuel:1600,repair:300,
     assert.deepStrictEqual(await form(),{gain:'',rank:'1',exp:'5000'});
     console.log('PASS 清空經驗值時還原目前進度');
 
+    await page.fill('#loot-route-input','A');
+    const estA=await page.inputValue('#settle-base');
+    assert.ok(Number(estA)>0&&estA!==est,'換航線後應預填新航線的預估');
+    await page.fill('#settle-base','123');await page.fill('#loot-route-input','AB');
+    assert.strictEqual(await page.inputValue('#settle-base'),'123','手動改過的數字不能被換航線蓋掉');
+    console.log('PASS 換航線更新預填，手動改過的不覆蓋');
     await page.fill('#settle-base','100');
     assert.deepStrictEqual(await form(),{gain:'100',rank:'1',exp:'5100'});
     assert.match(await page.textContent('#settle-base-info'),/差很多/);

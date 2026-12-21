@@ -1,13 +1,14 @@
 /* Return settlement EXP helper.
    Shows the chosen ship's current Rank/EXP, takes 基礎經驗值 + 額外經驗值 the way the in-game
    voyage report shows them, sums them into the hidden 本趟合計 EXP, and works out the Rank/EXP
-   after return, carrying over level-ups. Rank/EXP after return stay editable. */
+   after return, carrying over level-ups. 基礎經驗值 is prefilled from the route estimate.
+   Rank/EXP after return and the prefilled EXP stay editable. */
 (function(){
 'use strict';
 const KEY='ff14_submarine_planner_v1';
 const $=id=>document.getElementById(id);
 const fmt=n=>Number(n||0).toLocaleString();
-let rankXp=null,maxRank=145,baseXp={},projected=null;
+let rankXp=null,maxRank=145,baseXp={},projected=null,autoBase=null,lastEst;
 function ship(){
  try{
   const raw=JSON.parse(FF14Data.readRaw(KEY)||'null')||{};
@@ -32,8 +33,18 @@ function routeEstimate(){
  return xs.length&&xs.every(Number.isFinite)?xs.reduce((a,b)=>a+b,0):null;
 }
 const val=id=>{const v=$(id).value.trim();return v===''?null:Math.max(0,Math.floor(Number(v)||0))};
+// 航線預估一變（換航線／海圖）就把它預填進基礎經驗值；使用者自己改過的數字不會被蓋掉，清空也不會被補回。
+function prefillBase(est){
+ if(est===lastEst)return;
+ lastEst=est;
+ const field=$('settle-base'),cur=field.value.trim();
+ if(cur!==''&&cur!==String(autoBase))return;
+ field.value=est?String(est):'';autoBase=est||null;
+}
 function sumPoints(){
- const est=routeEstimate(),base=val('settle-base'),bonus=val('settle-bonus');
+ const est=routeEstimate();
+ prefillBase(est);
+ const base=val('settle-base'),bonus=val('settle-bonus');
  $('settle-base').placeholder=est?'航線預估 '+fmt(est):'照航行報告填';
  // 和航線資料差超過 5% 多半是打錯，當場提醒（排名那邊也用同一個門檻）。
  $('settle-base-info').textContent=est&&base!==null&&Math.abs(base/est-1)>0.05?'和航線預估 '+fmt(est)+' 差很多，請再確認一次。':'';
@@ -59,7 +70,7 @@ function project(){
  note.textContent='返航後 '+progressText(next.rank,next.exp)+(ups?'，升 '+ups+' 級':'')+'。若與遊戲不同可直接修改。';
 }
 function reset(){
- projected=null;
+ projected=null;autoBase=null;lastEst=undefined;
  queueMicrotask(sumPoints);
 }
 function init(){
