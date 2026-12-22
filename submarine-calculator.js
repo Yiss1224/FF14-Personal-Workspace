@@ -171,15 +171,15 @@ function sectorUnlockKey(id){return 'sector-'+id}
 const dialogs=()=>window.SubDialog||{confirm:o=>Promise.resolve(window.confirm(o.message||o)),alert:o=>{window.alert(o.message||o);return Promise.resolve(true)},toast:()=>({close(){}})};
 const fmtEta=ms=>new Date(ms).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
 // Records a departure, then offers a short undo that restores the ship's previous voyage fields.
-// purpose：'explore' 撥出的畢業船開圖、'open' 練等船兼開圖；之後計算時，航行中的開圖船仍計入名額。
-function recordDeparture(i,route,routeText,key,purpose){
+// purpose：'explore' 撥出的畢業船開圖、'open' 練等船兼開圖、'pin' 指定航點／練等關鍵點（pinAuto：全是自動關鍵點）；之後計算時，航行中的這些船仍計入名額。
+function recordDeparture(i,route,routeText,key,purpose,pinAuto){
  const now=Date.now(),duration=Math.round(Number(route.time)),before=state().ships?.[i]||{};
  const previous={voyaging:before.voyaging,voyage:before.voyage};
  let started=false;
  persist(st=>{
   const target=st.ships?.[i];if(!target||target.voyaging)return;
   target.voyaging=true;
-  target.voyage={departedAt:now,etaAt:now+duration*1000,durationSeconds:duration,route:routeText,build:key,fuelEstimate:Number(route.fuel)||0,...(purpose&&{purpose})};
+  target.voyage={departedAt:now,etaAt:now+duration*1000,durationSeconds:duration,route:routeText,build:key,fuelEstimate:Number(route.fuel)||0,...(purpose&&{purpose}),...(purpose==='pin'&&{pinAuto:Boolean(pinAuto)})};
   started=true;
  });
  if(!started)return;
@@ -847,6 +847,8 @@ function calculateNow(){
  const pinShipsWanted=[1,2].includes(Number(s.plannerSettings?.pinShips))?Number(s.plannerSettings.pinShips):1,
   outPinned=registered.filter(x=>x.voyaging&&x.voyage?.purpose==='pin');
  let pinSlots=0;
+ // 舊航程沒有 pinAuto：指定清單是空的就只可能是自動關鍵點。
+ const pinVoyageAuto=v=>typeof v?.pinAuto==='boolean'?v.pinAuto:!pinSettings.length;
  if(!registered.length){$('calc-result').innerHTML='<span class="calc-warning">目前沒有已登記潛艇。</span>';return}
  // 航線只取決於 Rank、速度、航程與目標：同數值的不同配置只搜尋一次。
  const cache=new Map(),gilTable=exploring==='frontier'?sectorGilTable():new Map();
@@ -1042,7 +1044,7 @@ function calculateNow(){
   const rank=shipRank(ship),current=installed(ship);
   if(ship.voyaging){
    html.push('<article class="route-card"><h3>'+esc(shipLabel(ship.index,ship))+'（Rank '+rank+'）</h3>'
-    +'<div class="route-meta">'+(ship.voyage?.purpose==='pin'?'跑指定航點中（計入「由幾艘船跑」），':ship.voyage?.purpose==='explore'?'開圖中（計入「畢業船撥去開圖」名額），':ship.voyage?.purpose==='open'?'開圖中（計入開圖船上限），':'航行中，')
+    +'<div class="route-meta">'+(ship.voyage?.purpose==='pin'?(pinVoyageAuto(ship.voyage)?'開練等關鍵點中（自動安排，不佔開圖船上限），':'跑指定航點中（計入「由幾艘船跑」），'):ship.voyage?.purpose==='explore'?'開圖中（計入「畢業船撥去開圖」名額），':ship.voyage?.purpose==='open'?'開圖中（計入開圖船上限），':'航行中，')
     +esc(current)+' 配件已占用。無法在返航前轉移配件；下次收船後取消「航行中」再計算。</div></article>');
    continue;
   }
@@ -1225,7 +1227,7 @@ function calculateNow(){
   dialogs().confirm({title:'確認出航',message:'已在 FF14 中將「'+label+'」實際派往「'+routeText+'」嗎？\n確認後開始計時；燃料與物資會在返航結算時扣除。',
    details:[['航線',routeText],['配置',choice.key],['航行時間',fmtTime(choice.route.time)],['預計返航',fmtEta(Date.now()+duration*1000)],['燃料',choice.route.fuel+' 罐']],ok:'⚓ 確認出航'}).then(ok=>{
    if(!ok)return;
-   recordDeparture(i,choice.route,routeText,choice.key,choice.pinned?'pin':explorers.has(i)?'explore':choice.opening?'open':undefined);
+   recordDeparture(i,choice.route,routeText,choice.key,choice.pinned?'pin':explorers.has(i)?'explore':choice.opening?'open':undefined,choice.pinned&&choice.route.targets.every(r=>r.pin.auto));
    renderBuilds();calculate();
   });
  });
