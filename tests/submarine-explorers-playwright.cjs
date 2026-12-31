@@ -30,7 +30,7 @@ const range=(a,b)=>Array.from({length:b-a+1},(_,i)=>a+i);
 const ship=(rank,extra={})=>({registered:true,rank,exp:0,name:'',...extra});
 // 溺沒海、灰海全開，翠浪海未開：三艘 Rank 85+ 畢業船跑 O → J，一艘還在練等。
 const seed=(explorers,extra={})=>({fuel:1600,repair:300,parts:{'1111':4,'0020':4,'3004':4,'0003':2},...(extra.partStock&&{partStock:extra.partStock}),
-  ships:[ship(88,{currentBuild:'3124'}),ship(86,{currentBuild:'3124'}),ship(85,{currentBuild:'3124'}),ship(60,{currentBuild:'1121'})],
+  ships:extra.ships||[ship(88,{currentBuild:'3124'}),ship(86,{currentBuild:'3124'}),ship(85,{currentBuild:'3124'}),ship(60,{currentBuild:'1121'})],
   unlocks:Object.fromEntries((extra.unlocked||range(1,51)).map(id=>['sector-'+id,true])),logs:[],activeSectorMap:1,
   plannerSettings:{maxHours:72,targetRank:85,dailyPickup:true,pickupStart:'19:00',pickupEnd:'22:00',departureTime:'20:00',manualDeparture:true,expandedLongRoutes:true,explorers,...extra.settings}});
 
@@ -47,7 +47,7 @@ async function run(browser,base,explorers,extra){
   await page.waitForFunction(()=>document.getElementById('calc-result').children.length>0,null,{timeout:30000})
     .catch(e=>{throw new Error('計算結果沒有出現；頁面錯誤：'+errors.join(' | ')+'（'+e.message+'）')});
   const read=()=>page.evaluate(()=>[...document.querySelectorAll('#calc-result .route-card h3')].map(h=>h.textContent));
-  const result={select:await page.$eval('#calc-explorers',el=>el.value),titles:await read()};
+  const result={select:await page.$eval('#calc-explorers',el=>el.value),titles:await read(),hint:await page.$eval('#calc-result',el=>el.textContent)};
   // 在畫面上改設定後要即時重算並保存。
   await page.selectOption('#calc-explorers','0');
   result.afterReset=await read();
@@ -86,6 +86,23 @@ const count=(titles,text)=>titles.filter(t=>t.includes(text)).length;
     const short=await run(browser,base,1,{unlocked:range(1,30).filter(id=>id!==27&&id!==29),settings:{maxHours:24},partStock:fullStock});
     assert.strictEqual(count(short.titles,'畢業船開圖'),1,'撥出一艘開圖：'+short.titles.join(' | '));
     assert.strictEqual(short.titles.length,4,'四艘都有建議卡片');
+    // 練等優先（預設開）：塞壬海入口要 Rank 90，練到 85 前用不到，練等船不去開；關掉才照舊派練等船開。
+    const leveling={unlocked:[...range(1,51),53],ships:[71,69,64,52].map(rank=>ship(rank,{currentBuild:'1123'})),partStock:fullStock,settings:{maxHours:48}};
+    const first=await run(browser,base,0,leveling);
+    assert.strictEqual(count(first.titles,'開圖兼練等'),0,'練等優先時不追目標 Rank 之後的海圖：'+first.titles.join(' | '));
+    assert.ok(first.hint.includes('練等優先：這張海圖要 Rank 90'),first.hint);
+    const off=await run(browser,base,0,{...leveling,settings:{maxHours:48,levelingFirst:false}});
+    assert.strictEqual(count(off.titles,'開圖兼練等'),1,'關掉後照舊派練等船（只有 1 號到得了 Rank 70 的翠浪海 A）：'+off.titles.join(' | '));
+    // 目標 Rank 以內的海圖（翠浪海入口 Rank 70）仍由練等船順路開。
+    const near=await run(browser,base,0,{...leveling,unlocked:[...range(1,40),48]});
+    assert.strictEqual(count(near.titles,'開圖兼練等'),2,'畢業前用得到的海圖照開：'+near.titles.join(' | '));
+    // 撥出的畢業船不受影響，仍去開後面的海圖。
+    const grad=await run(browser,base,1,{unlocked:[...range(1,51),53]});
+    assert.strictEqual(count(grad.titles,'畢業船開圖'),1,grad.titles.join(' | '));
+    assert.strictEqual(count(grad.titles,'開圖兼練等'),0,grad.titles.join(' | '));
+    // 回歸：逐點擴張會半路刪掉最好的五點航線；Rank 69、灰海全開時 48 小時內最好的是 A、D、M、N、O（2,807,460）。
+    const letters=first.titles.find(t=>t.includes('潛水艇 2')).split('灰海 ')[1].split(' → ').sort().join('');
+    assert.strictEqual(letters,'ADMNO','漏掉 EXP 更高的五點航線：'+first.titles.join(' | '));
     console.log('submarine explorers: ok');
   }finally{await browser.close();server.close()}
 })().catch(e=>{console.error(e);process.exit(1)});

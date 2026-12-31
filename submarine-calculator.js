@@ -350,14 +350,102 @@ function measuredExp(path,s,base){
  const off=base>0?matches.filter(x=>Math.abs(x.exp/base-1)>MEASURED_TOLERANCE):[];
  return {count:matches.length,ignored:off.length,sample:off[0]?.exp};
 }
+// 一個海域內 1～5 個航點的所有組合，依 EXP 由高到低排好；同一組航點清單只建一次。
+// near／nearRange 是「到達每個點最短的那段路」加總，用來快速排除不可能更好的組合。
+const EXACT_POINTS=20,MAX_SEA_SETS=16,seaSetCache=new Map();
+function seaSets(map,eligible){
+ const key=map+':'+eligible.map(p=>p.id).join(','),hit=seaSetCache.get(key);
+ if(hit){seaSetCache.delete(key);seaSetCache.set(key,hit);return hit}
+ const home=seaHome(map),from=[home,...eligible.map(p=>p.id)],rows=[];
+ const nearest=(p,i)=>Math.min(...from.filter(id=>id!==p.id&&p.to[String(id)]).map(id=>p.to[String(id)][i]));
+ const near=eligible.map(p=>nearest(p,1)),nearRange=eligible.map(p=>nearest(p,0));
+ (function add(start,picked,xp,sd,dist,range){
+  for(let i=start;i<eligible.length;i++){
+   const p=eligible[i],points=picked.concat(p),row={points,xp:xp+p.xp,sd:sd+p.sd,near:dist+near[i],range:range+nearRange[i]+p.sr,orders:null};
+   rows.push(row);
+   if(points.length<5)add(i+1,points,row.xp,row.sd,row.near,row.range);
+  }
+ })(0,[],0,0,0,0);
+ rows.sort((a,b)=>b.xp-a.xp);
+ seaSetCache.set(key,rows);
+ if(seaSetCache.size>MAX_SEA_SETS)seaSetCache.delete(seaSetCache.keys().next().value);
+ return rows;
+}
+// 同一組航點的走法：只留「航程更省就一定更遠」的幾種（距離短的在前）；和速度無關，可跨配置共用。
+function setOrders(row,home){
+ if(row.orders)return row.orders;
+ const pts=row.points,n=pts.length,full=(1<<n)-1,seq=[],best=[];
+ const legs=[home,...pts.map(p=>p.id)].map(id=>pts.map(p=>p.to[String(id)]));
+ (function walk(used,last,dist,range){
+  if(used===full){
+   if(best.some(x=>x.dist<=dist&&x.range<=range))return;
+   for(let i=best.length-1;i>=0;i--)if(best[i].dist>=dist&&best[i].range>=range)best.splice(i,1);
+   best.push({path:seq.map(i=>pts[i]),dist,range});return;
+  }
+  for(let i=0;i<n;i++){
+   const edge=legs[last][i];
+   if(used>>i&1||!edge)continue;
+   seq.push(i);walk(used|1<<i,i+1,dist+edge[1],range+edge[0]+pts[i].sr);seq.pop();
+  }
+ })(0,0,0,0);
+ return row.orders=best.sort((a,b)=>a.dist-b.dist);
+}
+// 海域的 EXP／收船週期上限：每小時一格，假設航點可以切開來跑、走法都是最短路。
+function seaBound({map,eligible},stats,limit,daily){
+ const from=[seaHome(map),...eligible.map(p=>p.id)],HOUR=3600;
+ const items=eligible.map(p=>({xp:p.xp,cost:(Math.min(...from.filter(id=>id!==p.id&&p.to[String(id)]).map(id=>p.to[String(id)][1]))*3990+p.sd*7000)/(stats.speed*100)*60-2}))
+  .sort((a,b)=>b.xp/b.cost-a.xp/a.cost);
+ const five=[...eligible].sort((a,b)=>b.xp-a.xp).slice(0,5).reduce((n,p)=>n+p.xp,0);
+ let bound=0;
+ for(let t=43200;t<=limit;t+=HOUR){
+  let room=t+HOUR-43200,xp=0;
+  for(const x of items){if(room<=0)break;xp+=x.xp*Math.min(1,room/x.cost);room-=x.cost}
+  bound=Math.max(bound,Math.min(xp,five)/pickupElapsed(t,daily));
+ }
+ return bound;
+}
+// bestRoutes 逐點擴張時每層只留前幾名，最好的五點航線常在半路就被刪掉。
+// 這裡逐一檢查全部組合，補上 EXP／收船週期能進前 KEEP 名的航線；floor 是目前第 KEEP 名的分數。
+// 先估每個海域的分數上限，不可能贏過 floor 的海域（例如高 Rank 船的溺沒海）整個略過。
+function exactRoutes(seas,stats,maxHours,daily,requiredId,found){
+ const KEEP=3,limit=maxHours*3600,out=[];
+ const top=[...found].sort((a,b)=>b-a).slice(0,KEEP);
+ let floor=top.length===KEEP?top[KEEP-1]:0;
+ const order=seas.map(sea=>({...sea,bound:seaBound(sea,stats,limit,daily)})).sort((a,b)=>b.bound-a.bound);
+ for(const {map,eligible,bound} of order){
+  if(bound<=floor)break;
+  const home=seaHome(map);
+  for(const row of seaSets(map,eligible)){
+   if(row.xp/43200<=floor)break;
+   // 每段航行／探索各自無條件捨去到秒，最多差 10 秒。
+   const least=43200+(row.near*3990+row.sd*7000)/(stats.speed*100)*60-10;
+   if(least>limit||row.range>stats.range||row.xp/least<=floor)continue;
+   if(requiredId!==null&&!row.points.some(p=>p.id===requiredId))continue;
+   if(row.xp/pickupElapsed(least,daily)<=floor)continue;
+   const order=setOrders(row,home).find(x=>x.range<=stats.range);
+   if(!order)continue;
+   let time=43200,fuel=0,prev=home;
+   for(const p of order.path){time+=travelSeconds(p.to[String(prev)][1],stats.speed)+surveySeconds(p,stats.speed);fuel+=p.fuel;prev=p.id}
+   if(time>limit)continue;
+   const score=row.xp/pickupElapsed(time,daily);
+   if(score<=floor)continue;
+   out.push({path:order.path,prev,range:order.range,time,fuel,xp:row.xp});
+   top.push(score);top.sort((a,b)=>b-a);top.length=Math.min(top.length,KEEP);
+   if(top.length===KEEP)floor=top[KEEP-1];
+  }
+ }
+ return out;
+}
 function bestRoutes(available,ship,buildKey,maxHours,s,requiredId=null,beamLimit=180){
  const rank=shipRank(ship);if(!validBuild(buildKey,rank))return [];
  const stats=buildStats(buildKey,rank),daily=Boolean($('daily-pickup')?.checked);
- let results=[];
+ let results=[];const seas=[];
  // Each sea has its own home port, so search separately.
  for(const map of seaIds()){const home=seaHome(map);
   const eligible=available.filter(p=>p.map===map&&p.rank<=rank);
   if(!eligible.length||(requiredId!==null&&!eligible.some(p=>p.id===requiredId)))continue;
+  // 逐一檢查只看 EXP 最高的 EXACT_POINTS 點（溺沒海有 30 點，全部組合太慢）；其餘低 EXP 點仍由下面的逐點擴張涵蓋。
+  seas.push({map,eligible:eligible.length<=EXACT_POINTS?eligible:[...eligible].sort((a,b)=>(b.id===requiredId)-(a.id===requiredId)||b.xp-a.xp).slice(0,EXACT_POINTS)});
   let beam=[{path:[],prev:home,range:0,time:43200,fuel:0,xp:0}];
   for(let depth=0;depth<5;depth++){
    const next=[];
@@ -377,6 +465,14 @@ function bestRoutes(available,ship,buildKey,maxHours,s,requiredId=null,beamLimit
    if(!beam.length)break;
   }
  }
+ // 同一組航點的不同順序只算一個名額。
+ const found=new Map();
+ for(const r of results){
+  if(requiredId!==null&&!r.path.some(p=>p.id===requiredId))continue;
+  const id=r.path.map(p=>p.id).sort((a,b)=>a-b).join(','),score=r.xp/pickupElapsed(r.time,daily);
+  if(!(found.get(id)>=score))found.set(id,score);
+ }
+ results.push(...exactRoutes(seas,stats,maxHours,daily,requiredId,found.values()));
  const routes=new Map();
  for(const r of results){
   if(requiredId!==null&&!r.path.some(p=>p.id===requiredId))continue;
@@ -828,7 +924,8 @@ function calculateNow(){
   hours=Number($('calc-hours').value)||48,target=Math.max(2,Math.min(maxRank(),Number($('calc-target-rank').value)||85)),
   daily=Boolean($('daily-pickup')?.checked),total=stock(s),
   explorersWanted=Math.max(0,Math.min(4,Number($('calc-explorers')?.value)||0)),
-  exploreMode=['frontier','balanced','gil'].includes($('calc-explore-mode')?.value)?$('calc-explore-mode').value:'next';
+  exploreMode=['frontier','balanced','gil'].includes($('calc-explore-mode')?.value)?$('calc-explore-mode').value:'next',
+  levelingFirst=Boolean($('calc-leveling-first')?.checked);
  renderPinPlanner();
  const w=windowSettings();
  if(daily&&!w.valid){$('calc-result').innerHTML='<p class="calc-warning">收船窗口結束時間必須晚於開始時間，且在同一天內。</p>';return}
@@ -838,6 +935,8 @@ function calculateNow(){
  // 或這一步就是開出下一張海圖入口。只有這些點才要「早點回來再試」，其他前置點照 EXP 比。
  const slotPoint=progress?.parent&&progress.parent.map===1&&SLOT_POINTS[progress.parent.letter];
  const urgentGate=Boolean(progress?.step&&(progress.step.id===progress.target.id||(slotPoint&&ships.filter(x=>x.registered).length<slotPoint)));
+ // 練等優先：下一張海圖的入口要到目標 Rank 之後才能去，畢業前用不到，練等船不去開，只由撥出的畢業船開。
+ const holdLevelers=Boolean(levelingFirst&&progress&&progress.target.rank>target);
  // 下一張海圖的前置鏈優先；海圖入口都開後，依「開圖目標」決定撥出船是否改開剩餘航點。
  const frontier=!progress&&exploreMode!=='next'?frontierParents(open):null;
  const exploring=progress?.parent&&progress.step?'next':frontier?.size?'frontier':null;
@@ -973,7 +1072,7 @@ function calculateNow(){
  }
  // 延續開圖原則：開圖船合計最多兩艘（撥出的畢業船優先），其餘由練等中最高 Rank 的合格船補上；
  // 各船用哪組部件由整隊配置評分決定。
- const openers=exploring==='next'?plans.filter(p=>p.canOpen&&!p.explorer)
+ const openers=exploring==='next'&&!holdLevelers?plans.filter(p=>p.canOpen&&!p.explorer)
   .sort((a,b)=>b.rank-a.rank||a.ship.index-b.ship.index).slice(0,Math.max(0,2-explorers.size-outExploring.length-outOpening.length)).map(p=>p.ship.index):[];
  for(const p of plans){
   const designated=p.explorer||openers.includes(p.ship.index);
@@ -1131,8 +1230,9 @@ function calculateNow(){
   ?'<p class="hint">下一張海圖目標：'+esc(seaName(progress.target.map)+' '+progress.target.letter)
    +'；優先探索 '+esc(progress.parent?seaName(progress.parent.map)+' '+progress.parent.letter:'尚未開出的前置點')
    +(urgentGate?'（關鍵點：'+(slotPoint&&progress.step.id!==progress.target.id?'第一次探索會開第 '+slotPoint+' 艘船位':'開出下一張海圖')+'，開圖船優先選早點收得到的路線）':'（一般前置點：開圖船照 EXP／收船週期選路線）')
-   +'。'+outNote+(explorers.size?'本輪撥出 '+explorers.size+' 艘畢業船開圖'+(explorers.size+outExploring.length+outOpening.length<2?'，練等船最多再補 1 艘':'')+'，其他船照常練等／跑 O → J。'
-     :outExploring.length?'其他船照常練等／跑 O → J。':'最多兩艘合格船負責開圖，其他船優先練等。')
+   +'。'+outNote+(explorers.size?'本輪撥出 '+explorers.size+' 艘畢業船開圖'+(!holdLevelers&&explorers.size+outExploring.length+outOpening.length<2?'，練等船最多再補 1 艘':'')+'，其他船照常練等／跑 O → J。'
+     :outExploring.length?'其他船照常練等／跑 O → J。'
+     :holdLevelers?'練等優先：這張海圖要 Rank '+progress.target.rank+' 才能去，練到 Rank '+target+' 前用不到，練等船不去開；有船畢業後，用「畢業船撥去開圖」派船去開。':'最多兩艘合格船負責開圖，其他船優先練等。')
    +(explorerSlots>explorers.size?'（設定撥出 '+explorersWanted+' 艘，扣掉已出港的 '+outExploring.length+' 艘後還差 '+explorerSlots+' 艘，但目前只有 '+explorers.size+' 艘返航中的畢業船能跑到開圖前置點。）':'')+'</p>'
   :'<p class="hint">'+(progress?'下一張海圖前置已完成，返航的船會以練等／OJ 營運為目標分配。':remainingNote())+'</p>';
  // 指定航點的總覽：哪些已開、這輪由誰跑、沒排到的原因。
@@ -1239,7 +1339,7 @@ function calculateNow(){
 }
 const defaultPlannerSettings={
  maxHours:72,targetRank:85,dailyPickup:true,pickupStart:'19:00',
- pickupEnd:'22:00',departureTime:'19:00',manualDeparture:false,explorers:0,exploreMode:'next'
+ pickupEnd:'22:00',departureTime:'19:00',manualDeparture:false,explorers:0,exploreMode:'next',levelingFirst:true
 };
 function validClock(value,fallback){
  return typeof value==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(value)?value:fallback;
@@ -1252,6 +1352,7 @@ function plannerControls(settings){
  $('calc-target-rank').value=Number.isInteger(Number(s.targetRank))&&Number(s.targetRank)>=2&&Number(s.targetRank)<=maxRank()?String(s.targetRank):'85';
  $('calc-explorers').value=[0,1,2,3,4].includes(Number(s.explorers))?String(Number(s.explorers)):'0';
  $('calc-explore-mode').value=['next','balanced','gil','frontier'].includes(s.exploreMode)?s.exploreMode:'next';
+ $('calc-leveling-first').checked=s.levelingFirst!==false;
  $('daily-pickup').checked=s.dailyPickup!==false;
  $('pickup-start').value=validClock(s.pickupStart,'19:00');
  $('pickup-end').value=validClock(s.pickupEnd,'22:00');
@@ -1262,7 +1363,7 @@ function plannerControls(settings){
 function localDay(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
 function savePlannerSettings(manualDeparture){
  const snapshot={
-  maxHours:Number($('calc-hours').value),targetRank:Number($('calc-target-rank').value),explorers:Number($('calc-explorers').value)||0,exploreMode:$('calc-explore-mode').value,
+  maxHours:Number($('calc-hours').value),targetRank:Number($('calc-target-rank').value),explorers:Number($('calc-explorers').value)||0,exploreMode:$('calc-explore-mode').value,levelingFirst:!!$('calc-leveling-first').checked,
   dailyPickup:!!$('daily-pickup').checked,pickupStart:$('pickup-start').value,
   pickupEnd:$('pickup-end').value,departureTime:$('calc-departure-time').value,
   manualDeparture:!!manualDeparture,manualDepartureDay:manualDeparture?(state().plannerSettings?.manualDepartureDay||localDay()):null,expandedLongRoutes:true
@@ -1295,7 +1396,7 @@ async function init(){
     out.scrollIntoView({behavior:window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'})};
   $('pin-add').onclick=addPin;
   $('pin-ships').onchange=()=>{persist(st=>{st.plannerSettings={...(st.plannerSettings||{}),pinShips:Number($('pin-ships').value)===2?2:1}});calculate()};
-  ['calc-hours','calc-target-rank','calc-explorers','calc-explore-mode','daily-pickup','pickup-start','pickup-end'].forEach(id=>{
+  ['calc-hours','calc-target-rank','calc-explorers','calc-explore-mode','calc-leveling-first','daily-pickup','pickup-start','pickup-end'].forEach(id=>{
    const ctrl=$(id);if(ctrl)ctrl.onchange=updatePlanner;
   });
   $('calc-departure-time').onchange=()=>{manuallySelectedDeparture=true;persist(st=>{st.plannerSettings={...(st.plannerSettings||{}),manualDepartureDay:localDay()}});updatePlanner()};
@@ -1307,7 +1408,7 @@ async function init(){
   });
   refreshDepartureClock();
   // 其他分頁寫入時，保留本頁正在輸入、尚未觸發 change 的計算器設定。
-  const plannerIds=['calc-hours','calc-target-rank','calc-explorers','calc-explore-mode','daily-pickup','pickup-start','pickup-end','calc-departure-time'];
+  const plannerIds=['calc-hours','calc-target-rank','calc-explorers','calc-explore-mode','calc-leveling-first','daily-pickup','pickup-start','pickup-end','calc-departure-time'];
   const plannerDrafts=new Set();
   for(const id of plannerIds){
    $(id)?.addEventListener('input',()=>plannerDrafts.add(id));
